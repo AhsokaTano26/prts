@@ -23,6 +23,7 @@ import {
 } from './assistant-places.mjs'
 import { PLACE_TYPES, DESIRES } from '../src/lib/places.ts'
 import { focusRunning, resetFocus, toggleFocus, formatFocusTime } from '../src/lib/focusTimer.ts'
+import { createWebTools, isWebTool, WEB_TOOLS } from './assistant-web.mjs'
 
 const actionLifetime = 30 * 60_000
 const taskMetadata = ({ description, ...task }) => ({
@@ -245,7 +246,7 @@ function target(items, id) {
 }
 const clip = (text, size) => (text.length > size ? `${text.slice(0, size)}…` : text)
 
-export function createWorkspaceTools(database, storage, { now = Date.now } = {}) {
+export function createWorkspaceTools(database, storage, { now = Date.now, webOptions = {} } = {}) {
   database.exec(`CREATE TABLE IF NOT EXISTS prts_assistant_actions (
     id TEXT PRIMARY KEY, operation TEXT NOT NULL, summary TEXT NOT NULL, preview TEXT NOT NULL,
     data TEXT NOT NULL, status TEXT NOT NULL, expires_at INTEGER NOT NULL
@@ -903,7 +904,10 @@ export function createWorkspaceTools(database, storage, { now = Date.now } = {})
   function decide(id, decision) {
     return { action: decideBatch([id], decision).actions[0] }
   }
-  function session({ timeZone = null } = {}) {
+  function session({ timeZone = null, web } = {}) {
+    const webTools = web?.enabled
+      ? createWebTools({ ...webOptions, apiKey: web.apiKey, now })
+      : null
     const actions = [],
       toolsUsed = [],
       imageFiles = new Map(),
@@ -988,7 +992,7 @@ export function createWorkspaceTools(database, storage, { now = Date.now } = {})
     const autoConfirm = storage.getDocument('preferences')?.value.assistantAutoConfirm === true
     return {
       autoConfirm,
-      definitions: WORKSPACE_TOOLS.map((tool) =>
+      definitions: [...WORKSPACE_TOOLS, ...(webTools ? WEB_TOOLS : [])].map((tool) =>
         ['propose_workspace_change', 'propose_workspace_changes'].includes(tool.function.name) &&
         autoConfirm
           ? {
@@ -1002,6 +1006,7 @@ export function createWorkspaceTools(database, storage, { now = Date.now } = {})
       ),
       actions,
       toolsUsed,
+      webSources: webTools?.sources ?? [],
       finalize() {
         if (!actions.length) return {}
         const ids = actions.map((item) => item.id)
@@ -1025,7 +1030,13 @@ export function createWorkspaceTools(database, storage, { now = Date.now } = {})
           }
         }
       },
-      execute(name, rawArgs) {
+      execute(name, rawArgs, options) {
+        if (webTools && isWebTool(name)) {
+          return webTools.execute(name, rawArgs, options).then((result) => {
+            toolsUsed.push({ name, status: result.error ? 'error' : 'ok' })
+            return result
+          })
+        }
         let result
         try {
           if (typeof rawArgs !== 'string' || rawArgs.length > 24_000)

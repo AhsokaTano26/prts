@@ -12,6 +12,8 @@ interface AIConfiguration {
   hasApiKey: boolean
   configured: boolean
   revision: number
+  webEnabled: boolean
+  hasWebApiKey: boolean
 }
 
 class SettingsError extends Error {
@@ -38,6 +40,8 @@ function configuration(data: unknown): AIConfiguration {
     typeof value.model !== 'string' ||
     typeof value.hasApiKey !== 'boolean' ||
     typeof value.configured !== 'boolean' ||
+    typeof value.webEnabled !== 'boolean' ||
+    typeof value.hasWebApiKey !== 'boolean' ||
     !Number.isSafeInteger(value.revision)
   )
     throw new Error('AI 配置响应异常，请重新加载。')
@@ -56,6 +60,9 @@ export function AIConnectionSettings({
   const [model, setModel] = useState('')
   const [apiKey, setApiKey] = useState('')
   const [clearApiKey, setClearApiKey] = useState(false)
+  const [webEnabled, setWebEnabled] = useState(true)
+  const [webApiKey, setWebApiKey] = useState('')
+  const [clearWebApiKey, setClearWebApiKey] = useState(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -70,6 +77,9 @@ export function AIConnectionSettings({
     setModel(value.model)
     setApiKey('')
     setClearApiKey(false)
+    setWebEnabled(value.webEnabled)
+    setWebApiKey('')
+    setClearWebApiKey(false)
   }
 
   async function reload() {
@@ -119,6 +129,12 @@ export function AIConnectionSettings({
               baseUrl: baseUrl.trim(),
               model: model.trim(),
               revision: saved.revision,
+              webEnabled,
+              ...(clearWebApiKey
+                ? { clearWebApiKey: true }
+                : webApiKey.trim()
+                  ? { webApiKey }
+                  : {}),
               ...(clearApiKey ? { clearApiKey: true } : apiKey.trim() ? { apiKey } : {}),
             }),
           }),
@@ -223,12 +239,57 @@ export function AIConnectionSettings({
               清除已保存的 API 密钥
             </label>
           )}
+          <label className="runtime-clear-key">
+            <PrtsInput
+              type="checkbox"
+              checked={webEnabled}
+              onChange={(event) => setWebEnabled(event.target.checked)}
+            />
+            允许 AI 联网
+          </label>
+          <p className="field-hint">
+            默认开启，助手可按需搜索和读取公开网页，并在回复中保留来源；下次对话生效。
+          </p>
+          <label className="form-label" htmlFor="ai-web-key">
+            Tavily 搜索密钥（可选）
+          </label>
+          <PrtsInput
+            id="ai-web-key"
+            className="field"
+            type="password"
+            value={webApiKey}
+            maxLength={8192}
+            autoComplete="new-password"
+            spellCheck={false}
+            disabled={clearWebApiKey}
+            placeholder={saved?.hasWebApiKey ? '留空保留已保存的搜索密钥' : '留空使用免密钥联网'}
+            onChange={(event) => setWebApiKey(event.target.value)}
+          />
+          <p className="field-hint">
+            {saved?.hasWebApiKey
+              ? '搜索密钥已保存，密钥不回显。'
+              : '无需填写即可使用免密钥联网；共享额度和频率受搜索服务限制。'}
+          </p>
+          {saved?.hasWebApiKey && (
+            <label className="runtime-clear-key">
+              <PrtsInput
+                type="checkbox"
+                checked={clearWebApiKey}
+                onChange={(event) => {
+                  setClearWebApiKey(event.target.checked)
+                  if (event.target.checked) setWebApiKey('')
+                }}
+              />
+              清除已保存的搜索密钥
+            </label>
+          )}
         </fieldset>
         <div className="privacy-note">
           <ShieldCheck size={18} />
           <p>
             配置只保存在服务器数据库，密钥不回显。AI
             接收对话、性格、相关语料与按需读取的工作台数据。
+            联网时必要的搜索关键词或网页链接会发送给 Tavily，检索结果会发送给模型服务。
           </p>
         </div>
         {loading && (

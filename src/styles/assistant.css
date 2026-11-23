@@ -102,6 +102,24 @@
   font-size: 12px;
   color: var(--accent);
 }
+.web-sources {
+  padding: 0 0 12px 20px;
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.web-sources li + li {
+  margin-top: 12px;
+}
+.web-sources a {
+  color: var(--accent);
+}
+.web-sources span {
+  display: block;
+  margin-top: 4px;
+  color: var(--subtle);
+  font-size: 11px;
+}
 .knowledge-panel {
   flex: 1;
   min-height: 0;
