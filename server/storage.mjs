@@ -17,6 +17,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { HttpError } from './errors.mjs'
 import { parseAssistantActions, parseToolUsage } from '../src/lib/assistantTools.ts'
+import { parseWebSources } from '../src/lib/webSources.ts'
 import { validateWorkspace } from '../src/lib/workspace.ts'
 import { parseKnowledgeResults } from '../src/lib/assistant.ts'
 import { focusElapsed, focusMode } from '../src/lib/focusTimer.ts'
@@ -217,6 +218,7 @@ function validateMessage(value) {
     if (result.sources.length !== value.sources.length) invalid('消息引用格式无效。')
   }
   try {
+    if (value.webSources !== undefined) result.webSources = parseWebSources(value.webSources)
     if (value.actions !== undefined) result.actions = parseAssistantActions(value.actions)
     if (value.toolsUsed !== undefined) result.toolsUsed = parseToolUsage(value.toolsUsed)
   } catch {

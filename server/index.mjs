@@ -240,8 +240,15 @@ async function completeChat(response, messages, config, timeoutMs, agent, author
         })
         const imageParts = []
         for (const call of normalized) {
+          controller.signal.throwIfAborted()
           authorize()
-          const { imageUrl, ...result } = agent.execute(call.function.name, call.function.arguments)
+          const { imageUrl, ...result } = await agent.execute(
+            call.function.name,
+            call.function.arguments,
+            { signal: controller.signal },
+          )
+          controller.signal.throwIfAborted()
+          authorize()
           messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) })
           if (imageUrl && !attachedImages.has(result.id)) {
             attachedImages.add(result.id)
@@ -276,6 +283,7 @@ async function completeChat(response, messages, config, timeoutMs, agent, author
         message: content,
         ...agent?.finalize(),
         ...(agent?.toolsUsed.length ? { toolsUsed: agent.toolsUsed } : {}),
+        ...(agent?.webSources.length ? { webSources: agent.webSources } : {}),
       }
     }
     throw new HttpError(
@@ -613,12 +621,13 @@ async function route(
     if (!config.configured) return completeChat(response, messages, config, upstreamTimeoutMs)
     const sources = await corpus.context(messages, knowledge)
     auth.requireSession(request)
-    const agent = workspaceTools.session({ timeZone })
+    const agent = workspaceTools.session({ timeZone, web: config.web })
     const result = await completeChat(
       response,
       [
         systemMessage(persona, sources, workspaceTools.overview(timeZone), {
           autoConfirm: agent.autoConfirm,
+          webEnabled: config.web.enabled,
         }),
         ...messages,
       ],
@@ -685,6 +694,7 @@ export function createServer({
   uploadsDir,
   syncAssets,
   notificationOptions,
+  webOptions,
   database: suppliedDatabase,
   databasePath = env.PRTS_DB_PATH,
   logger = console.log,
@@ -712,7 +722,7 @@ export function createServer({
     assetsDir,
     ...notificationOptions,
   })
-  const workspaceTools = createWorkspaceTools(database, storage, { now })
+  const workspaceTools = createWorkspaceTools(database, storage, { now, webOptions })
   const auth = createAuth({ env, now, database, logger })
   const passkeys = createPasskeys(database, auth, { now })
   const calendarSubscription = createCalendarSubscription(database)

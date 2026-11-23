@@ -9,6 +9,26 @@ import { readFile } from 'node:fs/promises'
 const server = createServer({
   env: { PRTS_PASSWORD: 'prts-e2e-test-password-only' },
   assetsDir: new URL('../../public/assets/', import.meta.url).pathname,
+  // Browser tests exercise real web-tool orchestration without contacting third-party services.
+  webOptions: {
+    fetchImpl: async (url) => {
+      if (url === 'https://api.tavily.com/search')
+        return new Response(
+          JSON.stringify({
+            results: [
+              { title: '联网测试文档', url: 'https://example.com/docs', content: '公开搜索摘要' },
+            ],
+          }),
+        )
+      if (url === 'https://api.tavily.com/extract')
+        return new Response(
+          JSON.stringify({
+            results: [{ url: 'https://example.com/docs', raw_content: '这是公开网页的正文。' }],
+          }),
+        )
+      throw new Error('Unexpected web endpoint in browser test')
+    },
+  },
   // Browser tests never contact external Webhook or SMTP destinations.
   notificationOptions: {
     fetchImpl: async () => new Response('{"status":"forwarded"}'),
@@ -85,7 +105,7 @@ server.on('request', (request, response) => {
         .run(randomUUID())
       if (!payload.keepSessions) {
         server.database.exec(
-          'DELETE FROM auth_sessions; DELETE FROM auth_failures; DELETE FROM auth_metadata; DELETE FROM prts_ai_settings;',
+          'DELETE FROM auth_sessions; DELETE FROM auth_failures; DELETE FROM auth_metadata; DELETE FROM prts_ai_settings; DELETE FROM prts_ai_web_settings;',
         )
         const restore = server.database.prepare(
           'INSERT INTO auth_metadata (key, value) VALUES (?, ?)',

@@ -71,6 +71,33 @@ test('a concurrent AI update requires reload before clearing the stored key', as
   expect((await (await page.request.get('/api/settings/ai')).json()).hasApiKey).toBe(false)
 })
 
+test('web access is on by default and optional search credentials stay private across saves', async ({
+  page,
+}) => {
+  await openSettings(page)
+  await expect(page.getByLabel('允许 AI 联网', { exact: true })).toBeChecked()
+  await page.getByLabel('允许 AI 联网', { exact: true }).uncheck()
+  await page
+    .getByLabel('Tavily 搜索密钥（可选）', { exact: true })
+    .fill('web-browser-test-key-only')
+  await page.getByRole('button', { name: '保存 AI 配置', exact: true }).click()
+  await expect(page.getByText('AI 配置已保存，下次对话立即生效。', { exact: true })).toBeVisible()
+  const saved = await (await page.request.get('/api/settings/ai')).json()
+  expect(saved.webEnabled).toBe(false)
+  expect(saved.hasWebApiKey).toBe(true)
+  expect(JSON.stringify(saved)).not.toContain('web-browser-test-key-only')
+  await page.reload()
+  await expect(page.getByLabel('允许 AI 联网', { exact: true })).not.toBeChecked()
+  await expect(page.getByLabel('Tavily 搜索密钥（可选）', { exact: true })).toHaveValue('')
+  await page.getByLabel('允许 AI 联网', { exact: true }).check()
+  await page.getByLabel('清除已保存的搜索密钥', { exact: true }).check()
+  await page.getByRole('button', { name: '保存 AI 配置', exact: true }).click()
+  await expect(page.getByText('AI 配置已保存，下次对话立即生效。', { exact: true })).toBeVisible()
+  const cleared = await (await page.request.get('/api/settings/ai')).json()
+  expect(cleared.webEnabled).toBe(true)
+  expect(cleared.hasWebApiKey).toBe(false)
+})
+
 test('changing password validates input, locks every session and accepts only the new password', async ({
   page,
   browser,

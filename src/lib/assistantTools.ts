@@ -32,6 +32,8 @@ export const TOOL_LABELS: Record<string, string> = {
   get_workspace: '查看工作台',
   search_workspace: '检索工作台',
   read_workspace_item: '读取资料',
+  search_web: '联网搜索',
+  read_webpage: '读取网页',
   propose_workspace_change: '准备工作台操作',
   propose_workspace_changes: '批量整理任务、日程与地点',
 }

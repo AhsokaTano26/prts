@@ -34,6 +34,7 @@ import {
   type PersonaId,
 } from '../lib/assistant'
 import '../styles/assistant.css'
+import { parseWebSources, type WebSource } from '../lib/webSources'
 export type ApiHealth = { configured: boolean; model: string; provider: string; reachable: boolean }
 type Message = {
   id: string
@@ -43,6 +44,7 @@ type Message = {
   pending?: boolean
   persona?: PersonaId
   sources?: KnowledgeResult[]
+  webSources?: WebSource[]
   actions?: AssistantAction[]
   toolsUsed?: ToolUsage[]
   actionConfirmation?: 'manual' | 'automatic'
@@ -328,6 +330,7 @@ export default function AssistantView({
         mode: 'ai',
         persona: preferences.persona,
         sources: parseKnowledgeResults(data.sources),
+        webSources: parseWebSources(data.webSources),
         actions: parseAssistantActions(data.actions),
         toolsUsed: parseToolUsage(data.toolsUsed),
         ...(data.actionConfirmation === 'manual' || data.actionConfirmation === 'automatic'
@@ -539,6 +542,11 @@ export default function AssistantView({
                   项修改，合并预览；时间不明确时先补充，重复事项会跳过，日程重叠会提示核对。
                 </p>
                 <p className="assistant-access-note">
+                  默认允许 AI
+                  联网搜索和读取公开网页，回复保留联网来源。搜索关键词和网页链接会发送给搜索服务，获取的内容会发送给你配置的
+                  AI；可在系统设置的 AI 服务中关闭联网。
+                </p>
+                <p className="assistant-access-note">
                   已连接工作台：可按需读取任务、日程、地点、笔记、文本附件与图片，相关内容会发送给你配置的
                   AI 服务。图片支持 PNG、JPEG、WebP、GIF，单张最多 5 MB，每轮最多 4
                   张，需使用支持图片输入的模型。
@@ -638,6 +646,25 @@ export default function AssistantView({
                       <PrtsDisclosure className="message-sources">
                         <summary>参考资料 · {m.sources.length} 条</summary>
                         <KnowledgeSources sources={m.sources} compact />
+                      </PrtsDisclosure>
+                    )}
+                    {!!m.webSources?.length && (
+                      <PrtsDisclosure className="message-sources">
+                        <summary>联网来源 · {m.webSources.length} 条</summary>
+                        <ol className="web-sources">
+                          {m.webSources.map((source) => (
+                            <li key={source.url}>
+                              <a href={source.url} target="_blank" rel="noreferrer noopener">
+                                {source.title}
+                              </a>
+                              <span>
+                                {source.kind === 'page' ? '已读取网页' : '搜索摘要'} ·{' '}
+                                {new URL(source.url).hostname} · 获取于{' '}
+                                {new Date(source.fetchedAt).toLocaleString()}
+                              </span>
+                            </li>
+                          ))}
+                        </ol>
                       </PrtsDisclosure>
                     )}
                   </div>

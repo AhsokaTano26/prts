@@ -63,8 +63,47 @@ test('AI starts empty and ignores all environment AI credentials', async (t) => 
     hasApiKey: false,
     configured: false,
     revision: 1,
+    webEnabled: true,
+    hasWebApiKey: false,
   })
   assert.equal((await (await client.call('/api/health')).json()).configured, false)
+})
+
+test('web access defaults on, stores an optional private key, and preserves settings for legacy callers', async (t) => {
+  const client = await app(t)
+  const initial = await client.settings()
+  const response = await client.call('/api/settings/ai', {
+    ...initial,
+    webEnabled: false,
+    webApiKey: 'private-web-test-key',
+  })
+  const raw = await response.text()
+  assert.equal(response.status, 200)
+  assert.doesNotMatch(raw, /private-web-test-key/)
+  let saved = JSON.parse(raw)
+  assert.equal(saved.webEnabled, false)
+  assert.equal(saved.hasWebApiKey, true)
+  saved = await (
+    await client.call('/api/settings/ai', {
+      baseUrl: saved.baseUrl,
+      model: saved.model,
+      revision: saved.revision,
+    })
+  ).json()
+  assert.equal(saved.webEnabled, false)
+  assert.equal(saved.hasWebApiKey, true)
+  for (const patch of [
+    { webEnabled: 'true' },
+    { webApiKey: 'bad\nkey' },
+    { clearWebApiKey: 1 },
+    { clearWebApiKey: true, webApiKey: 'conflict' },
+  ])
+    assert.equal((await client.call('/api/settings/ai', { ...saved, ...patch })).status, 400)
+  const cleared = await (
+    await client.call('/api/settings/ai', { ...saved, webEnabled: true, clearWebApiKey: true })
+  ).json()
+  assert.equal(cleared.webEnabled, true)
+  assert.equal(cleared.hasWebApiKey, false)
 })
 
 test('AI settings survive restart, never echo the key, and preserve or explicitly clear it', async (t) => {

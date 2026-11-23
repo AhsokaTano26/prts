@@ -15,6 +15,13 @@ export function createSettings(database) {
   database
     .prepare('INSERT OR IGNORE INTO prts_ai_settings VALUES (1, ?, ?, ?, 1)')
     .run(DEFAULT_BASE_URL, DEFAULT_MODEL, '')
+  database.exec(`CREATE TABLE IF NOT EXISTS prts_ai_web_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+    api_key TEXT NOT NULL
+  ) STRICT;
+  INSERT OR IGNORE INTO prts_ai_web_settings VALUES (1, 1, '')`)
+  const web = () => database.prepare('SELECT * FROM prts_ai_web_settings WHERE id = 1').get()
   const read = () => database.prepare('SELECT * FROM prts_ai_settings WHERE id = 1').get()
   function publicValue(row = read()) {
     return {
@@ -23,6 +30,8 @@ export function createSettings(database) {
       hasApiKey: Boolean(row.api_key),
       configured: Boolean(row.api_key),
       revision: row.revision,
+      webEnabled: Boolean(web().enabled),
+      hasWebApiKey: Boolean(web().api_key),
     }
   }
   function configuration() {
@@ -36,12 +45,27 @@ export function createSettings(database) {
       endpoint: url.href,
       provider,
       configured: Boolean(row.api_key),
+      web: { enabled: Boolean(web().enabled), apiKey: web().api_key },
     }
   }
   function update(payload) {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload))
       throw new HttpError(400, '请提供有效的 AI 配置。')
-    const { baseUrl, model, apiKey, clearApiKey, revision } = payload
+    const { baseUrl, model, apiKey, clearApiKey, revision, webEnabled, webApiKey, clearWebApiKey } =
+      payload
+    if (webEnabled !== undefined && typeof webEnabled !== 'boolean')
+      throw new HttpError(400, '联网开关须为布尔值。')
+    if (clearWebApiKey !== undefined && typeof clearWebApiKey !== 'boolean')
+      throw new HttpError(400, '清除联网密钥选项无效。')
+    if (
+      webApiKey !== undefined &&
+      (typeof webApiKey !== 'string' ||
+        webApiKey.length > 8192 ||
+        (webApiKey.trim() && !/^[\x21-\x7e]+$/.test(webApiKey.trim())))
+    )
+      throw new HttpError(400, '联网密钥格式无效。')
+    if (clearWebApiKey && webApiKey?.trim())
+      throw new HttpError(400, '请分别操作替换或清除联网密钥。')
     if (typeof baseUrl !== 'string' || !baseUrl.trim() || baseUrl.length > 2048)
       throw new HttpError(400, '请输入有效的 AI 服务地址。')
     let normalizedUrl
@@ -92,6 +116,13 @@ export function createSettings(database) {
           'UPDATE prts_ai_settings SET base_url = ?, model = ?, api_key = ?, revision = revision + 1 WHERE id = 1',
         )
         .run(normalizedUrl, model.trim(), clearApiKey ? '' : key || current.api_key)
+      const currentWeb = web()
+      database
+        .prepare('UPDATE prts_ai_web_settings SET enabled = ?, api_key = ? WHERE id = 1')
+        .run(
+          webEnabled === undefined ? currentWeb.enabled : Number(webEnabled),
+          clearWebApiKey ? '' : webApiKey?.trim() || currentWeb.api_key,
+        )
       const result = publicValue()
       database.exec('COMMIT')
       return result
