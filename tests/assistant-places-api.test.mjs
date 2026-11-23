@@ -8,6 +8,7 @@ import { createServer } from '../server/index.mjs'
 import { createStorage } from '../server/storage.mjs'
 import { createSettings } from '../server/settings.mjs'
 import { createInitialWorkspace } from '../src/lib/workspace.ts'
+import { createPlace } from '../src/lib/places.ts'
 
 async function listen(t, server) {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -18,7 +19,7 @@ async function listen(t, server) {
   return `http://127.0.0.1:${server.address().port}`
 }
 
-async function fixture(t, automatic = false) {
+async function fixture(t, automatic = false, options = {}) {
   const requests = []
   const upstream = await listen(
     t,
@@ -38,7 +39,7 @@ async function fixture(t, automatic = false) {
                   function: {
                     name: 'propose_workspace_changes',
                     arguments: JSON.stringify({
-                      changes: [
+                      changes: options.changes ?? [
                         {
                           operation: 'create_place',
                           fields: {
@@ -68,7 +69,7 @@ async function fixture(t, automatic = false) {
   })
   const storage = createStorage(server.database, { uploadsDir: directory })
   storage.putDocument('workspace', {
-    value: createInitialWorkspace(),
+    value: { ...createInitialWorkspace(), places: options.places ?? [] },
     expectedRevision: 0,
     mutationId: crypto.randomUUID(),
   })
@@ -110,7 +111,12 @@ async function fixture(t, automatic = false) {
     })
   const chat = () =>
     call('/api/chat', {
-      messages: [{ role: 'user', content: '帮我把成都想吃砂锅的桥下饭馆、山间书屋加入想去。' }],
+      messages: [
+        {
+          role: 'user',
+          content: options.prompt ?? '帮我把成都想吃砂锅的桥下饭馆、山间书屋加入想去。',
+        },
+      ],
       knowledge: 'none',
       timeZone: 'Asia/Shanghai',
     })
@@ -165,3 +171,47 @@ test('HTTP automatic confirmation saves place records only after final model res
   assert.ok(result.actions.every((action) => action.status === 'applied'))
   assert.equal(client.storage.getDocument('workspace').value.places.length, 2)
 })
+
+for (const automatic of [false, true]) {
+  test(`HTTP chat supports place update/delete with ${automatic ? 'automatic' : 'manual'} confirmation and persists operation history`, async (t) => {
+    const edit = createPlace({ id: 'edit-place', name: '桥下饭馆', note: '原备注' })
+    const remove = createPlace({ id: 'remove-place', name: '山间书屋' })
+    const client = await fixture(t, automatic, {
+      places: [edit, remove],
+      prompt: '把桥下饭馆备注改成提前订位，并永久删除山间书屋。',
+      changes: [
+        { operation: 'update_place', id: edit.id, fields: { note: '提前订位' } },
+        { operation: 'delete_place', id: remove.id },
+      ],
+    })
+    const response = await client.chat()
+    assert.equal(response.status, 200)
+    const result = await response.json()
+    assert.deepEqual(
+      result.actions.map((action) => action.operation),
+      ['update_place', 'delete_place'],
+    )
+    assert.ok(
+      result.actions.every((action) => action.status === (automatic ? 'applied' : 'pending')),
+    )
+    const ids = result.actions.map((action) => action.id)
+    if (!automatic) {
+      assert.deepEqual(client.storage.getDocument('workspace').value.places, [edit, remove])
+      assert.equal(
+        (await client.call('/api/assistant/actions/batch', { ids, decision: 'apply' })).status,
+        200,
+      )
+    }
+    assert.equal(
+      (await client.call('/api/assistant/actions/batch', { ids, decision: 'apply' })).status,
+      200,
+    )
+    const saved = client.storage.getDocument('workspace').value.places
+    assert.equal(saved.length, 1)
+    assert.equal(saved[0].id, edit.id)
+    assert.equal(saved[0].note, '提前订位')
+    const history = await (await client.call(`/api/assistant/actions?ids=${ids.join(',')}`)).json()
+    assert.ok(history.actions.every((action) => action.status === 'applied'))
+    assert.ok(!JSON.stringify(client.requests).includes('1234567890abcdef1234567890abcdef'))
+  })
+}

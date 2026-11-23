@@ -9,6 +9,8 @@ export const ASSISTANT_LIMITS = Object.freeze({
 export const ASSISTANT_OPERATIONS = [
   'create_task',
   'create_place',
+  'update_place',
+  'delete_place',
   'update_task',
   'delete_task',
   'create_calendar_event',
