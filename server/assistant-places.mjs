@@ -26,9 +26,9 @@ const fieldsAllowed = [
   'coordinates',
 ]
 
-export function createAssistantPlace(change, now) {
-  const fields = change.fields ?? {}
-  if (Object.keys(fields).some((key) => !fieldsAllowed.includes(key)))
+function validateFields(fields, updating = false) {
+  const allowed = updating ? [...fieldsAllowed, 'wantAgain', 'archived'] : fieldsAllowed
+  if (Object.keys(fields).some((key) => !allowed.includes(key)))
     throw new HttpError(400, '包含不支持的地点字段；不能指定 ID、时间戳、到访记录或地图配置。')
   if (
     fields.coordinates &&
@@ -36,6 +36,13 @@ export function createAssistantPlace(change, now) {
     Object.keys(fields.coordinates).some((key) => !['lng', 'lat'].includes(key))
   )
     throw new HttpError(400, '地点坐标仅支持 lng 与 lat。')
+  if (Object.hasOwn(fields, 'archived') && typeof fields.archived !== 'boolean')
+    throw new HttpError(400, '地点归档状态须为布尔值。')
+}
+
+export function createAssistantPlace(change, now) {
+  const fields = change.fields ?? {}
+  validateFields(fields)
   const stamp = new Date(now).toISOString()
   try {
     return validatePlace(
@@ -48,6 +55,22 @@ export function createAssistantPlace(change, now) {
         wantAgain: false,
       }),
     )
+  } catch (error) {
+    throw new HttpError(400, error instanceof Error ? error.message : '地点资料无效。')
+  }
+}
+
+export function updateAssistantPlace(place, fields, now) {
+  validateFields(fields, true)
+  if (!Object.keys(fields).length) throw new HttpError(400, '请提供需要修改的地点字段。')
+  const { archived, ...patch } = fields
+  const stamp = new Date(now).toISOString()
+  const updated = { ...place, ...patch, updatedAt: stamp }
+  if (patch.coordinates === null) delete updated.coordinates
+  if (archived === true) updated.archivedAt = place.archivedAt ?? stamp
+  if (archived === false) delete updated.archivedAt
+  try {
+    return validatePlace(updated)
   } catch (error) {
     throw new HttpError(400, error instanceof Error ? error.message : '地点资料无效。')
   }

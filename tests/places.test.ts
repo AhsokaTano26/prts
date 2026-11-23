@@ -110,6 +110,7 @@ test('filters intersect across tokens, tags, country, city, type and intent with
     desire: 'high',
     tags: ['聚餐'],
     visits: [{ ...visit('v1'), note: '砂锅 很好吃' }],
+    createdAt: '2026-11-11T01:00:00Z',
   })
   const b = createPlace({ ...a, id: 'b', desire: 'normal', createdAt: '2026-11-12T01:00:00Z' })
   assert.deepEqual(

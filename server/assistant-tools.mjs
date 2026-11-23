@@ -16,6 +16,7 @@ import {
 } from './assistant-capture.mjs'
 import {
   createAssistantPlace,
+  updateAssistantPlace,
   placeMetadata,
   searchPlaces,
   readPlace,
@@ -29,7 +30,7 @@ const taskMetadata = ({ description, ...task }) => ({
   ...(description ? { hasDescription: true } : {}),
 })
 const changeFieldsDescription =
-  '创建任务或日程须title；修改/删除须id。收藏地点用create_place，fields.name必填，其余地点资料可选；未提供的地址或坐标留空，不得编造；不能指定地点ID、时间戳、到访、归档或地图配置。日程用create_calendar_event/update_calendar_event/delete_calendar_event；定时须startAt/endAt（带时区），全天须allDay=true及startDate/endDate；切换类型须完整新范围。分类须name；个人思考用简短贴题的title和用户口吻的content，编辑前先读原文；普通设置只支持name/focusMinutes/sound。'
+  '创建任务或日程须title；修改/删除须id。收藏地点用create_place，fields.name必填；修改用update_place，只传要改的字段，省略字段保持原值，空字符串清空可选文本、空数组清空标签、coordinates=null清除坐标。update_place可用archived=true/false归档/恢复，wantAgain设置已有到访的地点是否想再去。永久删除用delete_place，不传fields，会一并删除该地点的到访记录；仅移出列表优先归档。地点修改/删除前先检索并读取目标ID，名称有歧义须核对，不得编造地址或坐标；不能指定新建地点ID、时间戳、到访记录或地图配置。日程用create_calendar_event/update_calendar_event/delete_calendar_event；定时须startAt/endAt（带时区），全天须allDay=true及startDate/endDate；切换类型须完整新范围。分类须name；个人思考用简短贴题的title和用户口吻的content，编辑前先读原文；普通设置只支持name/focusMinutes/sound。'
 const fieldsSchema = {
   type: 'object',
   additionalProperties: false,
@@ -85,8 +86,13 @@ const fieldsSchema = {
     phone: { type: 'string', maxLength: 80 },
     sourceUrl: { type: 'string', maxLength: 2048 },
     mapUrl: { type: 'string', maxLength: 2048 },
+    wantAgain: { type: 'boolean', description: '仅update_place：已有到访的地点是否想再去' },
+    archived: {
+      type: 'boolean',
+      description: '仅update_place：true归档，false恢复；归档时间由系统生成',
+    },
     coordinates: {
-      type: 'object',
+      type: ['object', 'null'],
       additionalProperties: false,
       properties: {
         lng: { type: 'number', minimum: -180, maximum: 180 },
@@ -94,7 +100,7 @@ const fieldsSchema = {
       },
       required: ['lng', 'lat'],
       description:
-        '可选WGS84经纬度，须来自用户明确提供的该坐标体系，不能编造或直接使用高德/百度坐标',
+        '可选WGS84经纬度，须来自用户明确提供的该坐标体系，不能编造或直接使用高德/百度坐标；仅update_place可传null清除原坐标',
     },
     focusMinutes: { type: 'integer', minimum: 1, maximum: 180 },
     sound: { type: 'boolean' },
@@ -175,7 +181,7 @@ export const WORKSPACE_TOOLS = [
   ),
   tool(
     'propose_workspace_changes',
-    `用户要求从文字、笔记或图片记录多项安排或地点收藏时，优先一次准备完整批次，最多${ASSISTANT_LIMITS.maxActions}项；可混合任务、日程与create_place地点。任何一项无效时整批不产生操作卡片，按错误序号修正，日程缺少时间则先询问用户；地点只须名称。重复记录会跳过或复用，时间重叠会提示，不能自行猜测日期、时长、地点地址或坐标。${changeFieldsDescription}`,
+    `用户要求从文字、笔记或图片记录或修改多项安排或地点收藏时，优先一次准备完整批次，最多${ASSISTANT_LIMITS.maxActions}项；可混合任务、日程与地点的新增、修改、删除。任何一项无效时整批不产生操作卡片，按错误序号修正，日程缺少时间则先询问用户；新建地点只须名称。重复记录会跳过或复用，时间重叠会提示，不能自行猜测日期、时长、地点地址或坐标。${changeFieldsDescription}`,
     {
       changes: {
         type: 'array',
@@ -471,6 +477,41 @@ export function createWorkspaceTools(database, storage, { now = Date.now } = {})
       after = createAssistantPlace(change, now())
       value.places = [after, ...(value.places || [])]
       summary = `收藏地点：${after.name}`
+    } else if (operation === 'update_place' || operation === 'delete_place') {
+      const item = target(value.places || [], change.id)
+      if (operation === 'delete_place') {
+        onlyKeys(fields, [])
+        before = item
+        value.places = value.places.filter((place) => place.id !== change.id)
+        after = {
+          explanation: `永久删除该地点及 ${item.visits.length} 条到访记录，无法撤销；已创建的日程会保留。`,
+        }
+        summary = `永久删除地点：${item.name}`
+      } else {
+        const updated = updateAssistantPlace(item, fields, now())
+        value.places = value.places.map((place) => (place.id === change.id ? updated : place))
+        // Keep branch identity visible, then show edited fields including explicit clears.
+        const previewKeys = new Set([
+          'name',
+          'country',
+          'city',
+          'district',
+          'address',
+          'mapUrl',
+          'coordinates',
+          ...Object.keys(fields),
+        ])
+        const edited = (place) =>
+          Object.fromEntries(
+            [...previewKeys].map((key) => [
+              key,
+              key === 'archived' ? Boolean(place.archivedAt) : (place[key] ?? null),
+            ]),
+          )
+        before = edited(item)
+        after = edited(updated)
+        summary = `更新地点：${updated.name}`
+      }
     } else if (operation.endsWith('_calendar_event')) {
       const result = changeCalendar(value.calendarEvents || [], change, now())
       value.calendarEvents = result.events
@@ -608,6 +649,8 @@ export function createWorkspaceTools(database, storage, { now = Date.now } = {})
         sourceUrl: '推荐来源',
         mapUrl: '地图链接',
         coordinates: '地图坐标',
+        wantAgain: '想再去',
+        archived: '已归档',
         focusMinutes: '专注时长（分钟）',
         sound: '完成提示音',
         remaining: '剩余时间',
@@ -633,7 +676,22 @@ export function createWorkspaceTools(database, storage, { now = Date.now } = {})
           if (key === 'type') val = PLACE_TYPES[val] ?? val
           if (key === 'desire') val = DESIRES[val] ?? val
           if (key === 'tags') val = val.join('、')
-          if (key === 'coordinates') val = `经度 ${val.lng}，纬度 ${val.lat}（WGS84）`
+          if (key === 'coordinates') val = val ? `经度 ${val.lng}，纬度 ${val.lat}（WGS84）` : '无'
+          if (
+            ['update_place', 'delete_place'].includes(operation) &&
+            typeof val === 'string' &&
+            val.length > 240
+          ) {
+            const other = (isBefore ? after : before)?.[key]
+            let start = 0
+            if (operation === 'update_place' && typeof other === 'string' && val !== other) {
+              let common = 0
+              while (common < val.length && common < other.length && val[common] === other[common])
+                common++
+              start = Math.max(0, common - 40)
+            }
+            val = `${start ? '…' : ''}${val.slice(start, start + 240)}${start + 240 < val.length ? '…' : ''}（共 ${val.length} 字符，预览已截断${start ? '，已定位首处差异' : ''}）`
+          }
           if (operation === 'create_place' && typeof val === 'string') {
             const maximum =
               key === 'note' ? 2500 : ['sourceUrl', 'mapUrl'].includes(key) ? 1500 : 6000
@@ -683,7 +741,7 @@ export function createWorkspaceTools(database, storage, { now = Date.now } = {})
   function guard(change) {
     const value = workspace().value
     let relevant
-    if (change.operation === 'create_place')
+    if (change.operation.endsWith('_place'))
       relevant = value.places?.find((item) => item.id === change.id) ?? null
     else if (change.operation.endsWith('_calendar_event'))
       relevant = value.calendarEvents?.find((item) => item.id === change.id) ?? null

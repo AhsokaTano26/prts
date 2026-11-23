@@ -236,7 +236,7 @@ test('place summary/search are bounded, explicit reads paginate notes and never 
   assert.ok(!JSON.stringify(read).includes('1234567890abcdef1234567890abcdef'))
 })
 
-test('unknown/protected fields, invalid place data and place update/delete never prepare cards', (t) => {
+test('unknown/protected fields, invalid place data and missing update/delete targets never prepare cards', (t) => {
   const { single, database } = setup(t)
   const invalid = [
     place(''),
@@ -407,5 +407,229 @@ test('tool and persona instructions include place capture without granting coord
   assert.match(prompt, /create_place/)
   assert.match(prompt, /坐标/)
   assert.match(prompt, /不得|不能|不要/)
-  assert.doesNotMatch(definitions, /update_place|delete_place|tiandituKey/)
+  assert.match(definitions, /update_place/)
+  assert.match(definitions, /delete_place/)
+  assert.match(prompt, /update_place/)
+  assert.match(prompt, /delete_place/)
+  assert.doesNotMatch(definitions, /tiandituKey/)
+})
+
+const visitedPlace = () =>
+  createPlace({
+    id: 'visited-place',
+    name: '河畔饭馆',
+    city: '成都',
+    note: '旧备注',
+    coordinates: { lng: 104.06, lat: 30.57 },
+    createdAt: stamp,
+    updatedAt: stamp,
+    visits: [
+      {
+        id: 'visit-1',
+        visitedOn: '2026-11-10',
+        note: '喜欢砂锅',
+        rating: 4,
+        createdAt: stamp,
+        updatedAt: stamp,
+      },
+    ],
+  })
+
+test('update_place previews a partial edit, preserves history, clears coordinates and replays once', (t) => {
+  const original = visitedPlace()
+  const { single, apply, state, advance, agent } = setup(t, { places: [original] })
+  advance(1000)
+  const result = single({
+    operation: 'update_place',
+    id: original.id,
+    fields: {
+      name: '河畔砂锅',
+      note: '下次带朋友来',
+      coordinates: null,
+      wantAgain: true,
+    },
+  })
+  assert.equal(result.error, undefined)
+  assert.equal(parseAssistantActions([result.action])[0].operation, 'update_place')
+  for (const text of ['河畔饭馆', '河畔砂锅', '旧备注', '下次带朋友来', '地图坐标', '想再去'])
+    assert.ok(result.action.preview.includes(text), text)
+  assert.deepEqual(state().places, [original])
+  apply([result.action])
+  const saved = state().places[0]
+  const { coordinates, ...withoutCoordinates } = original
+  assert.deepEqual(saved, {
+    ...withoutCoordinates,
+    name: '河畔砂锅',
+    note: '下次带朋友来',
+    wantAgain: true,
+    updatedAt: new Date(initialTime + 1000).toISOString(),
+  })
+  advance(1000)
+  apply([result.action])
+  assert.deepEqual(state().places[0], saved)
+  const search = agent.execute(
+    'search_workspace',
+    JSON.stringify({ kind: 'places', query: '河畔砂锅' }),
+  )
+  assert.equal(search.results[0].status, '想再去')
+  const read = agent.execute(
+    'read_workspace_item',
+    JSON.stringify({ kind: 'place', id: original.id }),
+  )
+  assert.equal(read.note, '下次带朋友来')
+  assert.equal(read.visits[0].note, original.visits[0].note)
+})
+
+test('place archive and restore use server timestamps and preserve visit history', (t) => {
+  const original = visitedPlace()
+  const { tools, single, state, apply } = setup(t, { places: [original] })
+  const archive = single({ operation: 'update_place', id: original.id, fields: { archived: true } })
+  assert.equal(archive.error, undefined)
+  assert.match(archive.action.preview, /已归档：是/)
+  apply([archive.action])
+  assert.equal(state().places[0].archivedAt, stamp)
+  const restore = single(
+    { operation: 'update_place', id: original.id, fields: { archived: false } },
+    tools.session(),
+  )
+  assert.equal(restore.error, undefined)
+  apply([restore.action])
+  assert.equal(state().places[0].archivedAt, undefined)
+  assert.deepEqual(state().places[0].visits, original.visits)
+})
+
+test('update previews identify same-name branches and show changes beyond a long common prefix', (t) => {
+  const prefix = '需要保留的长备注。'.repeat(40)
+  const original = createPlace({
+    name: '河畔饭馆',
+    city: '成都',
+    district: '锦江区',
+    address: '甲路 1 号',
+    note: prefix + '旧备注',
+  })
+  const branch = createPlace({ ...original, id: 'other-branch', address: '乙路 2 号' })
+  const { batch, apply, state } = setup(t, { places: [original, branch] })
+  const result = batch(
+    [original, branch].map((item) => ({
+      operation: 'update_place',
+      id: item.id,
+      fields: { note: prefix + '新备注' },
+    })),
+  )
+  assert.equal(result.error, undefined)
+  assert.match(result.actions[0].preview, /成都/)
+  assert.match(result.actions[0].preview, /锦江区/)
+  assert.match(result.actions[0].preview, /甲路 1 号/)
+  assert.match(result.actions[1].preview, /乙路 2 号/)
+  for (const action of result.actions) {
+    assert.match(action.preview, /旧备注/)
+    assert.match(action.preview, /新备注/)
+    assert.match(action.preview, /预览已截断/)
+  }
+  apply(result.actions)
+  assert.ok(state().places.every((item) => item.note === prefix + '新备注'))
+})
+
+test('delete_place previews permanent removal and history count, deletes only its target, and is idempotent', (t) => {
+  const original = visitedPlace(),
+    other = createPlace({ name: '其他收藏' })
+  const { single, state, apply, agent } = setup(t, { places: [original, other] })
+  const result = single({ operation: 'delete_place', id: original.id })
+  assert.equal(result.error, undefined)
+  assert.equal(parseAssistantActions([result.action])[0].operation, 'delete_place')
+  assert.match(result.action.preview, /永久删除.*1 条到访记录/)
+  assert.match(result.action.preview, /无法撤销/)
+  assert.deepEqual(state().places, [original, other])
+  apply([result.action])
+  apply([result.action])
+  assert.deepEqual(state().places, [other])
+  assert.deepEqual(
+    agent.execute('search_workspace', JSON.stringify({ kind: 'places', query: '河畔' })).results,
+    [],
+  )
+  assert.ok(
+    agent.execute('read_workspace_item', JSON.stringify({ kind: 'place', id: original.id })).error,
+  )
+})
+
+test('place edits enforce the field allowlist, required target and value validation', (t) => {
+  const original = visitedPlace()
+  const { single, database, state } = setup(t, { places: [original] })
+  const invalidFields = [
+    {},
+    { name: '' },
+    { coordinates: { lng: 181, lat: 30 } },
+    { coordinates: { lng: 104, lat: 30, datum: 'unknown' } },
+    { visits: [] },
+    { id: 'replacement' },
+    { createdAt: stamp },
+    { updatedAt: stamp },
+    { archivedAt: stamp },
+    { archived: 'true' },
+    { wantAgain: 'true' },
+    { map: { apiKey: 'secret' } },
+    { sourceUrl: 'javascript:alert(1)' },
+  ]
+  for (const fields of invalidFields)
+    assert.ok(
+      single({ operation: 'update_place', id: original.id, fields }).error,
+      JSON.stringify(fields),
+    )
+  assert.ok(
+    single({ operation: 'delete_place', id: original.id, fields: { name: 'unexpected' } }).error,
+  )
+  assert.ok(single({ operation: 'update_place', fields: { name: '不存在' } }).error)
+  assert.ok(single({ operation: 'delete_place', id: 'missing' }).error)
+  assert.equal(database.prepare('SELECT COUNT(*) AS n FROM prts_assistant_actions').get().n, 0)
+  assert.deepEqual(state().places, [original])
+})
+
+for (const operation of ['update_place', 'delete_place']) {
+  test(`${operation} rejects concurrent visit changes and rolls back the whole batch`, (t) => {
+    const original = visitedPlace()
+    const { batch, state, save, apply, tools } = setup(t, { places: [original] })
+    const result = batch([
+      { operation: 'create_task', fields: { title: '不能部分执行' } },
+      {
+        operation,
+        id: original.id,
+        ...(operation === 'update_place' ? { fields: { note: 'AI 修改' } } : {}),
+      },
+    ])
+    assert.equal(result.error, undefined)
+    save({
+      ...state(),
+      places: [{ ...original, visits: [{ ...original.visits[0], note: '页面刚刚修改' }] }],
+    })
+    const before = state()
+    assert.throws(() => apply(result.actions), /数据已变化/)
+    assert.deepEqual(state(), before)
+    assert.ok(
+      tools
+        .getActions(result.actions.map((action) => action.id))
+        .every((action) => action.status === 'pending'),
+    )
+  })
+}
+
+test('automatic mixed place CRUD applies sequentially as one batch and ignores unrelated edits', (t) => {
+  const original = visitedPlace()
+  const { batch, agent, state, save } = setup(t, { places: [original], autoConfirm: true })
+  const result = batch([
+    { operation: 'update_place', id: original.id, fields: { name: '更新后删除' } },
+    { operation: 'delete_place', id: original.id },
+    place('新的收藏'),
+  ])
+  assert.equal(result.error, undefined)
+  assert.equal(result.requiresConfirmation, false)
+  assert.match(result.actions[1].preview, /更新后删除/)
+  assert.deepEqual(state().places, [original])
+  save({ ...state(), places: [...state().places, createPlace({ name: '其他页面新增' })] })
+  assert.ok(agent.finalize().actions.every((action) => action.status === 'applied'))
+  assert.deepEqual(
+    state()
+      .places.map((item) => item.name)
+      .sort(),
+    ['其他页面新增', '新的收藏'].sort(),
+  )
 })

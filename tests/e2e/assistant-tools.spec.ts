@@ -1,5 +1,7 @@
 import { createServer } from 'node:http'
 import { randomUUID } from 'node:crypto'
+import { createPlace } from '../../src/lib/places'
+import type { AssistantOperation } from '../../src/lib/assistantTools'
 import { test, expect, waitSaved } from './fixture'
 
 // PWA lifecycle notices are covered separately and must not overlay chat controls.
@@ -105,8 +107,9 @@ async function batchChat(
   page: import('@playwright/test').Page,
   theme: 'rhodes' | 'rhine' = 'rhodes',
   changes?: {
-    operation: 'create_task' | 'create_calendar_event'
-    fields: Record<string, unknown>
+    operation: AssistantOperation
+    id?: string
+    fields?: Record<string, unknown>
   }[],
 ) {
   let replies = 0
@@ -195,6 +198,55 @@ async function requestBatch(page: import('@playwright/test').Page, prompt = '请
   await expect(page.getByRole('button', { name: '停止生成', exact: true })).toHaveCount(0)
   await waitSaved(page)
 }
+
+test('AI place update/delete previews confirm together, refresh the places view and survive reload', async ({
+  page,
+}) => {
+  const close = await batchChat(page, 'rhodes', [
+    { operation: 'update_place', id: 'place-edit', fields: { name: '桥下砂锅', note: '提前订位' } },
+    { operation: 'delete_place', id: 'place-delete' },
+  ])
+  try {
+    const state = await (await page.request.get('/api/state')).json()
+    const places = [
+      createPlace({ id: 'place-edit', name: '桥下饭馆', note: '原备注' }),
+      createPlace({ id: 'place-delete', name: '山间书屋' }),
+    ]
+    expect(
+      (
+        await page.request.put('/api/state/workspace', {
+          data: {
+            value: { ...state.documents.workspace.value, places },
+            expectedRevision: state.documents.workspace.revision,
+            mutationId: randomUUID(),
+          },
+        })
+      ).ok(),
+    ).toBe(true)
+    await page.reload()
+    await requestBatch(page, '把桥下饭馆改名为桥下砂锅，备注提前订位，并永久删除山间书屋。')
+    const card = page.getByRole('region', { name: '工作台操作 · 2 项', exact: true })
+    await card.getByText('查看修改预览', { exact: true }).click()
+    await expect(card).toContainText('原备注')
+    await expect(card).toContainText('提前订位')
+    await expect(card).toContainText('永久删除该地点及 0 条到访记录')
+    const pending = await (await page.request.get('/api/state')).json()
+    expect(pending.documents.workspace.value.places).toEqual(places)
+    await card.getByRole('button', { name: '确认全部', exact: true }).click()
+    await expect(card.getByText('已全部执行 · 2 项', { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: '想去', exact: true }).click()
+    await expect(page.getByRole('link', { name: '桥下砂锅', exact: true })).toBeVisible()
+    await expect(page.getByText('山间书屋', { exact: true })).toHaveCount(0)
+    await page.getByRole('button', { name: 'PRTS 助手', exact: true }).click()
+    await page.reload()
+    await expect(card.getByText('已全部执行 · 2 项', { exact: true })).toBeVisible()
+    const saved = await (await page.request.get('/api/state')).json()
+    expect(saved.documents.workspace.value.places).toHaveLength(1)
+    expect(saved.documents.workspace.value.places[0].note).toBe('提前订位')
+  } finally {
+    await close()
+  }
+})
 
 for (const theme of ['rhodes', 'rhine'] as const) {
   test(`${theme}: one card confirms an entire reply, refreshes tasks and persists batch status`, async ({
