@@ -18,7 +18,7 @@ export default defineConfig({
   use: {
     browserName,
     channel: browserName === 'chromium' ? 'msedge' : undefined,
-    headless: false,
+    headless: process.env.PRTS_TEST_HEADED !== '1',
     baseURL: 'http://127.0.0.1:8791',
     viewport: { width: 1440, height: 1000 },
     // Authentication requests include credentials; do not capture them in traces.

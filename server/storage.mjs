@@ -73,6 +73,7 @@ function jsonDocument(row, key) {
   const value = JSON.parse(row.data)
   // Normalize additive workspace fields on read without rewriting an old database.
   if (key === 'workspace' && value.places === undefined) value.places = []
+  if (key === 'workspace' && value.bookmarks === undefined) value.bookmarks = []
   return { value, revision: row.revision }
 }
 function preservePreferences(key, value, current) {
@@ -416,6 +417,8 @@ export function createStorage(
         next = { ...next, calendarEvents: current?.value.calendarEvents || [] }
       if (key === 'workspace' && payload.value.places === undefined)
         next = { ...next, places: current?.value.places || [] }
+      if (key === 'workspace' && payload.value.bookmarks === undefined)
+        next = { ...next, bookmarks: current?.value.bookmarks || [] }
       if (key === 'workspace' && current) {
         const remarks = new Map(
           current.value.tasks

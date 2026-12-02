@@ -1,6 +1,7 @@
 import { createServer } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import { createPlace } from '../../src/lib/places'
+import { createBookmark } from '../../src/lib/bookmarks'
 import type { AssistantOperation } from '../../src/lib/assistantTools'
 import { test, expect, waitSaved } from './fixture'
 
@@ -198,6 +199,67 @@ async function requestBatch(page: import('@playwright/test').Page, prompt = '请
   await expect(page.getByRole('button', { name: '停止生成', exact: true })).toHaveCount(0)
   await waitSaved(page)
 }
+
+test('AI website bookmarks can be created, updated and deleted in one confirmed batch', async ({
+  page,
+}) => {
+  const close = await batchChat(page, 'rhodes', [
+    {
+      operation: 'create_bookmark',
+      fields: { title: 'AI 收藏的文档', url: 'https://example.com/new', category: '开发' },
+    },
+    {
+      operation: 'update_bookmark',
+      id: 'bookmark-edit',
+      fields: { note: 'AI 修改后的备注', pinned: true },
+    },
+    { operation: 'delete_bookmark', id: 'bookmark-delete' },
+  ])
+  try {
+    const state = await (await page.request.get('/api/state')).json()
+    await page.request.put('/api/state/workspace', {
+      data: {
+        value: {
+          ...state.documents.workspace.value,
+          bookmarks: [
+            createBookmark({
+              id: 'bookmark-edit',
+              title: '要更新的网站',
+              url: 'https://example.com/edit',
+              note: '原备注',
+            }),
+            createBookmark({
+              id: 'bookmark-delete',
+              title: '要删除的网站',
+              url: 'https://example.com/delete',
+            }),
+          ],
+        },
+        expectedRevision: state.documents.workspace.revision,
+        mutationId: randomUUID(),
+      },
+    })
+    await page.reload()
+    await requestBatch(page, '收藏新文档，修改旧网站备注并置顶，删除不要的网站。')
+    const card = page.getByRole('region', { name: '工作台操作 · 3 项', exact: true })
+    await card.getByText('查看修改预览', { exact: true }).click()
+    await expect(card).toContainText('https://example.com/new')
+    await expect(card).toContainText('AI 修改后的备注')
+    const before = await (await page.request.get('/api/state')).json()
+    expect(before.documents.workspace.value.bookmarks).toHaveLength(2)
+    await card.getByRole('button', { name: '确认全部', exact: true }).click()
+    await expect(card).toContainText('已全部执行 · 3 项')
+    await page.getByRole('button', { name: '网站收藏', exact: true }).click()
+    await expect(page.getByRole('link', { name: 'AI 收藏的文档', exact: true })).toBeVisible()
+    await expect(page.getByText('AI 修改后的备注', { exact: true })).toBeVisible()
+    await expect(page.getByRole('link', { name: '要删除的网站', exact: true })).toHaveCount(0)
+    await page.getByRole('button', { name: 'PRTS 助手', exact: true }).click()
+    await page.reload()
+    await expect(card).toContainText('已全部执行 · 3 项')
+  } finally {
+    await close()
+  }
+})
 
 test('AI place update/delete previews confirm together, refresh the places view and survive reload', async ({
   page,

@@ -1,4 +1,6 @@
 import { validatePlace, type Place } from './places.ts'
+import { validateBookmark, type Bookmark } from './bookmarks.ts'
+export type { Bookmark } from './bookmarks.ts'
 export type { Place, PlaceVisit, PlaceType, PlaceDesire } from './places.ts'
 
 export type Priority = 'high' | 'medium' | 'low'
@@ -63,6 +65,7 @@ export interface Workspace {
   tasks: Task[]
   calendarEvents: CalendarEvent[]
   places: Place[]
+  bookmarks: Bookmark[]
   notes: Note[]
   activities: Activity[]
   settings: Settings
@@ -108,6 +111,7 @@ export function createInitialWorkspace(): Workspace {
     taskCategories,
     calendarEvents: [],
     places: [],
+    bookmarks: [],
     tasks: [
       {
         id: makeId(),
@@ -354,6 +358,8 @@ export function validateWorkspace(data: unknown): Workspace {
     schemaVersion: 2,
     taskCategories,
     places: root.places === undefined ? [] : collection(root.places, '地点', validatePlace),
+    bookmarks:
+      root.bookmarks === undefined ? [] : collection(root.bookmarks, '网站收藏', validateBookmark),
     calendarEvents:
       root.calendarEvents === undefined
         ? []

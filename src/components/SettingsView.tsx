@@ -130,6 +130,7 @@ export default function SettingsView({
     [pendingImport, setPendingImport] = useState<Workspace | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const [importLacksPlaces, setImportLacksPlaces] = useState(false)
+  const [importLacksBookmarks, setImportLacksBookmarks] = useState(false)
   const [category, setCategory] = useState(readCategory)
   const [visited, setVisited] = useState<Set<Category>>(() => new Set([readCategory()]))
   const activeCategory = useRef(category)
@@ -204,6 +205,7 @@ export default function SettingsView({
       const data = JSON.parse(await file.text())
       if (version !== importVersion.current || activeCategory.current !== 'data') return
       setImportLacksPlaces(!Object.hasOwn(data?.workspace || data, 'places'))
+      setImportLacksBookmarks(!Object.hasOwn(data?.workspace || data, 'bookmarks'))
       setPendingImport(validateWorkspace(data?.workspace || data))
     } catch (e) {
       if (version === importVersion.current && activeCategory.current === 'data')
@@ -390,12 +392,13 @@ export default function SettingsView({
                   <div>
                     <h3>你的工作，留在你手中。</h3>
                     <p>
-                      任务、分类、日程、笔记、地点及到访记录保存在服务器
+                      任务、分类、日程、笔记、网站收藏、地点及到访记录保存在服务器
                       SQLite。登录同一终端即可在其他设备访问，也可导出工作台 JSON 备份。
                     </p>
                     <span className="data-count mono">
                       {workspace.tasks.length} TASKS · {workspace.calendarEvents.length} EVENTS ·{' '}
                       {workspace.notes.length} NOTES · {workspace.places.length} PLACES ·{' '}
+                      {workspace.bookmarks.length} BOOKMARKS ·{' '}
                       {workspace.places.reduce((total, place) => total + place.visits.length, 0)}{' '}
                       VISITS · SQLITE
                     </span>
@@ -424,7 +427,7 @@ export default function SettingsView({
                 </div>
                 <p className="backup-note">
                   <Check size={13} />此 JSON
-                  包含任务、分类、日程、笔记、地点、到访记录、工作台设置与活动记录，不含文件、聊天、地图配置和助手偏好。地图配置及完整数据库由服务器备份。
+                  包含任务、分类、日程、笔记、网站收藏、地点、到访记录、工作台设置与活动记录，不含文件、聊天、地图配置和助手偏好。地图配置及完整数据库由服务器备份。
                 </p>
               </section>
             )}
@@ -440,6 +443,7 @@ export default function SettingsView({
         <Modal title="确认导入工作台备份" onClose={() => setPendingImport(null)}>
           <p className="modal-copy">
             备份包含 {pendingImport.tasks.length} 项任务、{pendingImport.notes.length} 篇笔记、
+            {pendingImport.bookmarks.length} 个网站收藏、
             {pendingImport.calendarEvents.length} 项日程、{pendingImport.places.length} 个地点及{' '}
             {pendingImport.places.reduce((total, place) => total + place.visits.length, 0)}{' '}
             条到访记录。导入后将替换当前工作台数据。建议先导出当前备份。
@@ -449,6 +453,11 @@ export default function SettingsView({
               此备份没有地点记录，恢复后当前 {workspace.places.length} 个地点及{' '}
               {workspace.places.reduce((total, place) => total + place.visits.length, 0)}{' '}
               条到访记录将被清空。
+            </p>
+          )}
+          {importLacksBookmarks && workspace.bookmarks.length > 0 && (
+            <p className="modal-copy" role="alert">
+              此备份没有网站收藏，恢复后当前 {workspace.bookmarks.length} 个网站收藏将被清空。
             </p>
           )}
           <p className="field-hint">文件库、对话记录和地图配置不受影响。</p>

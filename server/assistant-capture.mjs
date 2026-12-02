@@ -1,8 +1,11 @@
 import { sameAssistantPlace } from './assistant-places.mjs'
+import { bookmarkUrl } from '../src/lib/bookmarks.ts'
 
 const titleKey = (value) => value.trim().replace(/\s+/g, ' ').toLocaleLowerCase()
 
 export function sameCapture(operation, candidate, existing) {
+  if (operation === 'create_bookmark')
+    return bookmarkUrl(candidate.url) === bookmarkUrl(existing.url)
   if (operation === 'create_place') return sameAssistantPlace(candidate, existing)
   if (titleKey(candidate.title) !== titleKey(existing.title)) return false
   if (operation === 'create_task')
@@ -27,6 +30,7 @@ export function captureCollection(operation) {
   if (operation === 'create_task') return 'tasks'
   if (operation === 'create_calendar_event') return 'calendarEvents'
   if (operation === 'create_place') return 'places'
+  if (operation === 'create_bookmark') return 'bookmarks'
   return null
 }
 

@@ -13,11 +13,13 @@ import {
   CalendarDays,
   Grid2X2,
   MapPin,
+  Bookmark as BookmarkIcon,
 } from 'lucide-react'
 import { Modal } from './UI'
 import type { Workspace } from '../lib/workspace'
 import type { WorkspaceFile } from '../lib/files'
 import { placeMatchesQuery, placeStatus, PLACE_TYPES } from '../lib/places'
+import { bookmarkMatchesQuery } from '../lib/bookmarks'
 export default function CommandPalette({
   workspace,
   files,
@@ -31,6 +33,8 @@ export default function CommandPalette({
   onNewEvent,
   onPlace,
   onNewPlace,
+  onBookmark,
+  onNewBookmark,
 }: {
   workspace: Workspace
   files: WorkspaceFile[]
@@ -44,11 +48,20 @@ export default function CommandPalette({
   onNewEvent: () => void
   onPlace: (id: string) => void
   onNewPlace: () => void
+  onBookmark: (id: string) => void
+  onNewBookmark: () => void
 }) {
   const [query, setQuery] = useState(''),
     [selected, setSelected] = useState(0),
     input = useRef<HTMLInputElement>(null)
   const actions = [
+    {
+      id: 'new-bookmark',
+      title: '添加网站收藏',
+      hint: '快捷操作',
+      icon: BookmarkIcon,
+      action: onNewBookmark,
+    },
     { id: 'new-task', title: '新建任务', hint: '快捷操作', icon: Plus, action: onNewTask },
     { id: 'new-note', title: '新建笔记', hint: '快捷操作', icon: Plus, action: onNewNote },
     { id: 'new-event', title: '新建日程', hint: '快捷操作', icon: Plus, action: onNewEvent },
@@ -65,6 +78,7 @@ export default function CommandPalette({
       { id: 'quadrants', title: '四象限法', icon: Grid2X2 },
       { id: 'calendar', title: '日历日程', icon: CalendarDays },
       { id: 'places', title: '想去', icon: MapPin },
+      { id: 'bookmarks', title: '网站收藏', icon: BookmarkIcon },
       { id: 'notes', title: '个人思考', icon: FileText },
       { id: 'files', title: '文件资料库', icon: FolderOpen },
       { id: 'assistant', title: 'PRTS 助手', icon: Sparkles },
@@ -74,6 +88,17 @@ export default function CommandPalette({
   const q = query.trim().toLowerCase()
   const results = [
     ...actions.filter((a) => !q || a.title.toLowerCase().includes(q)),
+    ...(q
+      ? workspace.bookmarks
+          .filter((item) => bookmarkMatchesQuery(item, q))
+          .map((item) => ({
+            id: `bookmark-${item.id}`,
+            title: item.title,
+            hint: `网站收藏 · ${new URL(item.url).hostname}`,
+            icon: BookmarkIcon,
+            action: () => onBookmark(item.id),
+          }))
+      : []),
     ...(q
       ? workspace.places
           .filter((place) => placeMatchesQuery(place, q))
