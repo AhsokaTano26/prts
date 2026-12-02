@@ -24,6 +24,8 @@ import {
 import { PLACE_TYPES, DESIRES } from '../src/lib/places.ts'
 import { focusRunning, resetFocus, toggleFocus, formatFocusTime } from '../src/lib/focusTimer.ts'
 import { createWebTools, isWebTool, WEB_TOOLS } from './assistant-web.mjs'
+import { changeBookmark, bookmarkMetadata, readBookmark } from './assistant-bookmarks.mjs'
+import { bookmarkMatchesQuery } from '../src/lib/bookmarks.ts'
 
 const actionLifetime = 30 * 60_000
 const taskMetadata = ({ description, ...task }) => ({
@@ -31,12 +33,19 @@ const taskMetadata = ({ description, ...task }) => ({
   ...(description ? { hasDescription: true } : {}),
 })
 const changeFieldsDescription =
+  '网站收藏使用create_bookmark/update_bookmark/delete_bookmark，fields.url为新建必填的HTTP(S)网址，title可选（默认域名），category/tags/note/pinned可选；保留查询参数和hash，不能编造链接。修改/删除前先检索并读取真实ID，更新只传要改的字段。' +
   '创建任务或日程须title；修改/删除须id。收藏地点用create_place，fields.name必填；修改用update_place，只传要改的字段，省略字段保持原值，空字符串清空可选文本、空数组清空标签、coordinates=null清除坐标。update_place可用archived=true/false归档/恢复，wantAgain设置已有到访的地点是否想再去。永久删除用delete_place，不传fields，会一并删除该地点的到访记录；仅移出列表优先归档。地点修改/删除前先检索并读取目标ID，名称有歧义须核对，不得编造地址或坐标；不能指定新建地点ID、时间戳、到访记录或地图配置。日程用create_calendar_event/update_calendar_event/delete_calendar_event；定时须startAt/endAt（带时区），全天须allDay=true及startDate/endDate；切换类型须完整新范围。分类须name；个人思考用简短贴题的title和用户口吻的content，编辑前先读原文；普通设置只支持name/focusMinutes/sound。'
 const fieldsSchema = {
   type: 'object',
   additionalProperties: false,
   properties: {
     title: { type: 'string' },
+    url: {
+      type: 'string',
+      maxLength: 2048,
+      description: '网站收藏网址，完整HTTP(S)链接，不能包含账号密码',
+    },
+    category: { type: 'string', maxLength: 40, description: '网站收藏分类，可留空' },
     content: {
       type: 'string',
       maxLength: 6000,
@@ -137,21 +146,24 @@ const changeProperties = {
   fields: fieldsSchema,
   allowDuplicate: {
     type: 'boolean',
-    description: '默认false。仅用户明确要求另建完全重复的任务、日程或地点时设为true。',
+    description: '默认false。仅用户明确要求另建完全重复的任务、日程、地点或网站收藏时设为true。',
   },
 }
 export const WORKSPACE_TOOLS = [
   tool(
     'get_workspace',
-    '读取当前任务、日程、地点收藏、分类、笔记目录、文件目录、普通设置、客户端时区及专注状态的有界摘要。地点只返回有界元数据，不包含完整备注和到访历史；详细内容或日期范围通过其他工具读取。',
+    '读取当前任务、日程、地点收藏、网站收藏、分类、笔记目录、文件目录、普通设置、客户端时区及专注状态的有界摘要。地点只返回有界元数据，不包含完整备注和到访历史；详细内容或日期范围通过其他工具读取。',
     {},
   ),
   tool(
     'search_workspace',
-    '检索或分页列出任务、日程、地点、笔记和文件。地点用kind=places，query可匹配名称、城市、地址、标签或备注；query为空列出所有，含归档状态；返回ID与摘要。按日期查询日程用kind=events和fromDate/toDate，可指定IANA timeZone，默认使用当前客户端时区；日期范围包含两端。',
+    '检索或分页列出任务、日程、地点、笔记和文件。网站收藏用kind=bookmarks，可按标题、网址、分类、标签和备注查询；地点用kind=places，query可匹配名称、城市、地址、标签或备注；query为空列出所有，含归档状态；返回ID与摘要。按日期查询日程用kind=events和fromDate/toDate，可指定IANA timeZone，默认使用当前客户端时区；日期范围包含两端。',
     {
       query: { type: 'string' },
-      kind: { type: 'string', enum: ['all', 'tasks', 'events', 'places', 'notes', 'files'] },
+      kind: {
+        type: 'string',
+        enum: ['all', 'tasks', 'events', 'places', 'bookmarks', 'notes', 'files'],
+      },
       offset: { type: 'integer', minimum: 0 },
       limit: { type: 'integer', minimum: 1, maximum: 20 },
       fromDate: { type: 'string', description: '仅kind=events，查询起始日期 YYYY-MM-DD' },
@@ -165,9 +177,9 @@ export const WORKSPACE_TOOLS = [
   ),
   tool(
     'read_workspace_item',
-    '按已知ID读取任务、完整日程、地点资料、笔记正文、5 MB以内的UTF-8文本附件或图片。地点用kind=place，备注支持offset/limit分页，最多返回5条到访摘要，不包含地图密钥。图片支持PNG/JPEG/WebP/GIF，每轮最多4张，原图会作为视觉输入发送给模型；图片不分页。笔记与文本支持offset/limit分页。不能读取服务器路径、密码或密钥；不支持PDF及其他二进制解析。',
+    '按已知ID读取任务、完整日程、地点资料、笔记正文、5 MB以内的UTF-8文本附件或图片。网站收藏用kind=bookmark，仅返回收藏资料，备注支持分页，网页正文须联网读取；地点用kind=place，备注支持offset/limit分页，最多返回5条到访摘要，不包含地图密钥。图片支持PNG/JPEG/WebP/GIF，每轮最多4张，原图会作为视觉输入发送给模型；图片不分页。笔记与文本支持offset/limit分页。不能读取服务器路径、密码或密钥；不支持PDF及其他二进制解析。',
     {
-      kind: { type: 'string', enum: ['task', 'event', 'place', 'note', 'file'] },
+      kind: { type: 'string', enum: ['task', 'event', 'place', 'bookmark', 'note', 'file'] },
       id: { type: 'string' },
       offset: { type: 'integer', minimum: 0 },
       limit: { type: 'integer', minimum: 1, maximum: 8000 },
@@ -182,7 +194,7 @@ export const WORKSPACE_TOOLS = [
   ),
   tool(
     'propose_workspace_changes',
-    `用户要求从文字、笔记或图片记录或修改多项安排或地点收藏时，优先一次准备完整批次，最多${ASSISTANT_LIMITS.maxActions}项；可混合任务、日程与地点的新增、修改、删除。任何一项无效时整批不产生操作卡片，按错误序号修正，日程缺少时间则先询问用户；新建地点只须名称。重复记录会跳过或复用，时间重叠会提示，不能自行猜测日期、时长、地点地址或坐标。${changeFieldsDescription}`,
+    `用户要求从文字、笔记或图片记录或修改多项安排或地点收藏时，优先一次准备完整批次，最多${ASSISTANT_LIMITS.maxActions}项；可混合任务、日程、地点与网站收藏的新增、修改、删除。任何一项无效时整批不产生操作卡片，按错误序号修正，日程缺少时间则先询问用户；新建地点只须名称。重复记录会跳过或复用，时间重叠会提示，不能自行猜测日期、时长、地点地址或坐标。${changeFieldsDescription}`,
     {
       changes: {
         type: 'array',
@@ -267,6 +279,7 @@ export function createWorkspaceTools(database, storage, { now = Date.now, webOpt
         timeZone,
         calendarEvents: [],
         places: [],
+        bookmarks: [],
         tasks: [],
         notes: [],
         files: files.slice(0, 10),
@@ -285,6 +298,7 @@ export function createWorkspaceTools(database, storage, { now = Date.now, webOpt
         incompleteTasks: value.tasks.filter((task) => !task.done).length,
         calendarEvents: (value.calendarEvents || []).length,
         places: (value.places || []).length,
+        bookmarks: (value.bookmarks || []).length,
         notes: value.notes.length,
         files: files.length,
       },
@@ -294,6 +308,7 @@ export function createWorkspaceTools(database, storage, { now = Date.now, webOpt
         .slice(0, 10)
         .map(({ description, ...event }) => event),
       places: (value.places || []).slice(0, 10).map(placeMetadata),
+      bookmarks: (value.bookmarks || []).slice(0, 10).map(bookmarkMetadata),
       notes: value.notes
         .slice(0, 10)
         .map(({ id, title, tag, updatedAt, pinned }) => ({ id, title, tag, updatedAt, pinned })),
@@ -302,6 +317,7 @@ export function createWorkspaceTools(database, storage, { now = Date.now, webOpt
         tasks: value.tasks.length > 20,
         calendarEvents: (value.calendarEvents || []).length > 10,
         places: (value.places || []).length > 10,
+        bookmarks: (value.bookmarks || []).length > 10,
         notes: value.notes.length > 10,
         files: files.length > 10,
       },
@@ -315,7 +331,7 @@ export function createWorkspaceTools(database, storage, { now = Date.now, webOpt
     if (
       typeof query !== 'string' ||
       query.length > 200 ||
-      !['all', 'tasks', 'events', 'places', 'notes', 'files'].includes(kind)
+      !['all', 'tasks', 'events', 'places', 'bookmarks', 'notes', 'files'].includes(kind)
     )
       throw new HttpError(400, '检索条件无效。')
     if (
@@ -339,6 +355,16 @@ export function createWorkspaceTools(database, storage, { now = Date.now, webOpt
           items.push({ kind: 'task', ...taskMetadata(item) })
       }
     if (kind === 'all' || kind === 'places') items.push(...searchPlaces(value.places || [], query))
+    if (kind === 'all' || kind === 'bookmarks')
+      items.push(
+        ...(value.bookmarks || [])
+          .filter((item) => bookmarkMatchesQuery(item, query))
+          .map((item) => ({
+            kind: 'bookmark',
+            ...bookmarkMetadata(item),
+            excerpt: clip(item.note, 600),
+          })),
+      )
     if (kind === 'all' || kind === 'notes')
       for (const item of value.notes) {
         const match = `${item.title}\n${item.tag}\n${item.content}`
@@ -379,6 +405,8 @@ export function createWorkspaceTools(database, storage, { now = Date.now, webOpt
     if (args.kind === 'event') return target(workspace().value.calendarEvents || [], args.id)
     if (args.kind === 'place')
       return readPlace(target(workspace().value.places || [], args.id), offset, limit)
+    if (args.kind === 'bookmark')
+      return readBookmark(target(workspace().value.bookmarks || [], args.id), offset, limit)
     let text, metadata
     if (args.kind === 'note') {
       const note = target(workspace().value.notes, args.id)
@@ -474,6 +502,15 @@ export function createWorkspaceTools(database, storage, { now = Date.now, webOpt
       }
       before = document?.value
       after = value
+    } else if (operation.endsWith('_bookmark')) {
+      const result = changeBookmark(value.bookmarks || [], change, now())
+      value.bookmarks = result.items
+      ;({ before, after, summary } = result)
+      if (operation === 'update_bookmark') {
+        const keys = [...new Set(['title', 'url', ...Object.keys(fields)])]
+        before = Object.fromEntries(keys.map((key) => [key, result.before[key]]))
+        after = Object.fromEntries(keys.map((key) => [key, result.after[key]]))
+      }
     } else if (operation === 'create_place') {
       after = createAssistantPlace(change, now())
       value.places = [after, ...(value.places || [])]
@@ -627,6 +664,8 @@ export function createWorkspaceTools(database, storage, { now = Date.now, webOpt
       if (!item) return ''
       const labels = {
         title: '标题',
+        url: '网站网址',
+        category: '网站分类',
         content: '正文',
         tag: '标签',
         priority: '优先级',
@@ -679,13 +718,24 @@ export function createWorkspaceTools(database, storage, { now = Date.now, webOpt
           if (key === 'tags') val = val.join('、')
           if (key === 'coordinates') val = val ? `经度 ${val.lng}，纬度 ${val.lat}（WGS84）` : '无'
           if (
-            ['update_place', 'delete_place'].includes(operation) &&
+            [
+              'create_bookmark',
+              'update_bookmark',
+              'delete_bookmark',
+              'update_place',
+              'delete_place',
+            ].includes(operation) &&
             typeof val === 'string' &&
+            key !== 'url' &&
             val.length > 240
           ) {
             const other = (isBefore ? after : before)?.[key]
             let start = 0
-            if (operation === 'update_place' && typeof other === 'string' && val !== other) {
+            if (
+              ['update_place', 'update_bookmark'].includes(operation) &&
+              typeof other === 'string' &&
+              val !== other
+            ) {
               let common = 0
               while (common < val.length && common < other.length && val[common] === other[common])
                 common++
@@ -742,7 +792,9 @@ export function createWorkspaceTools(database, storage, { now = Date.now, webOpt
   function guard(change) {
     const value = workspace().value
     let relevant
-    if (change.operation.endsWith('_place'))
+    if (change.operation.endsWith('_bookmark'))
+      relevant = value.bookmarks?.find((item) => item.id === change.id) ?? null
+    else if (change.operation.endsWith('_place'))
       relevant = value.places?.find((item) => item.id === change.id) ?? null
     else if (change.operation.endsWith('_calendar_event'))
       relevant = value.calendarEvents?.find((item) => item.id === change.id) ?? null
@@ -776,8 +828,8 @@ export function createWorkspaceTools(database, storage, { now = Date.now, webOpt
     object(args)
     onlyKeys(args, ['operation', 'id', 'fields', 'allowDuplicate'])
     if (!ASSISTANT_OPERATIONS.includes(args.operation)) throw new HttpError(400, '不支持此操作。')
-    if (args.operation === 'create_place' && Object.hasOwn(args, 'id'))
-      throw new HttpError(400, '添加地点不能指定 ID；系统会为地点生成唯一 ID。')
+    if (['create_place', 'create_bookmark'].includes(args.operation) && Object.hasOwn(args, 'id'))
+      throw new HttpError(400, '新增收藏不能指定 ID；系统会生成唯一 ID。')
     if (args.allowDuplicate !== undefined && typeof args.allowDuplicate !== 'boolean')
       throw new HttpError(400, '重复创建选项须为布尔值。')
     const change = {
@@ -806,7 +858,9 @@ export function createWorkspaceTools(database, storage, { now = Date.now, webOpt
                 ? '本轮已准备相同记录，已复用操作卡片。'
                 : args.operation === 'create_place'
                   ? '已收藏相同地点，未重复创建；归档或再访状态可在想去页面查看。'
-                  : '已有相同任务或日程，未重复创建；如需修改请使用对应更新操作。',
+                  : args.operation === 'create_bookmark'
+                    ? '已收藏相同网址，未重复创建；如需修改请使用update_bookmark。'
+                    : '已有相同任务或日程，未重复创建；如需修改请使用对应更新操作。',
               id: pending?.actionId ?? duplicate.id,
               title: captureTitle(duplicate),
             },
@@ -886,7 +940,7 @@ export function createWorkspaceTools(database, storage, { now = Date.now, webOpt
           if (change.record && !saved.allowDuplicate) {
             const existing = workspace().value[captureCollection(saved.operation)] || []
             if (existing.some((item) => sameCapture(saved.operation, change.record, item)))
-              throw new HttpError(409, '相同任务、日程或地点已存在，本批次未写入，请重新核对。')
+              throw new HttpError(409, '相同任务、日程、地点或网站收藏已存在，本批次未写入，请重新核对。')
           }
           storage.putDocument(change.key, {
             value: change.value,

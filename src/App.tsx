@@ -17,6 +17,7 @@ import {
   CalendarDays,
   Grid2X2,
   MapPin,
+  Bookmark as BookmarkIcon,
 } from 'lucide-react'
 import {
   makeId,
@@ -27,6 +28,7 @@ import {
   type Activity,
   type Settings,
   type CalendarEvent,
+  type Bookmark,
 } from './lib/workspace'
 import { listFiles, type WorkspaceFile } from './lib/files'
 import { useFocusTimer } from './lib/useFocusTimer'
@@ -55,12 +57,14 @@ import { observeInterfaceMotion, stopInterfaceMotion, transitionView } from './l
 import { placeMatchesTab, placeEventDraft, type Place } from './lib/places'
 import { allowWorkspaceNavigation } from './lib/navigationGuard'
 const PlacesView = lazy(() => import('./components/PlacesView'))
+const BookmarksView = lazy(() => import('./components/BookmarksView'))
 const navItems = [
   { id: 'overview', label: '总览', en: 'OVERVIEW', icon: LayoutDashboard },
   { id: 'tasks', label: '任务中枢', en: 'TASK CENTER', icon: ListTodo },
   { id: 'quadrants', label: '四象限法', en: 'PRIORITY MATRIX', icon: Grid2X2 },
   { id: 'calendar', label: '日历日程', en: 'CALENDAR', icon: CalendarDays },
   { id: 'places', label: '想去', en: 'PLACES', icon: MapPin },
+  { id: 'bookmarks', label: '网站收藏', en: 'BOOKMARKS', icon: BookmarkIcon },
   { id: 'notes', label: '个人思考', en: 'THOUGHTS', icon: FileText },
   { id: 'files', label: '文件资料库', en: 'FILE STORAGE', icon: FolderOpen },
   { id: 'assistant', label: 'PRTS 助手', en: 'INTELLIGENCE', icon: Sparkles },
@@ -71,6 +75,7 @@ const validPages = [
   'quadrants',
   'calendar',
   'places',
+  'bookmarks',
   'notes',
   'files',
   'assistant',
@@ -418,6 +423,26 @@ export default function App({ onLock }: { onLock: () => void }) {
       message,
     )
   }
+  function saveBookmark(bookmark: Bookmark, original: Bookmark | null) {
+    return update(
+      (w) => {
+        const current = w.bookmarks.find((item) => item.id === bookmark.id)
+        if (original ? JSON.stringify(current) !== JSON.stringify(original) : Boolean(current))
+          throw new Error('该网站收藏已变化或被删除，请保留草稿并重新载入后再修改。')
+        return {
+          ...w,
+          bookmarks: original
+            ? w.bookmarks.map((item) => (item.id === bookmark.id ? bookmark : item))
+            : [bookmark, ...w.bookmarks],
+          activities: [
+            activity(`${original ? '更新' : '收藏'}了网站「${bookmark.title}」`, 'system'),
+            ...w.activities,
+          ].slice(0, 100),
+        }
+      },
+      original ? '网站收藏已更新' : '网站已收藏',
+    )
+  }
   function openEvent(id: string) {
     const event = workspaceRef.current.calendarEvents.find((item) => item.id === id)
     if (!event) return
@@ -726,6 +751,36 @@ export default function App({ onLock }: { onLock: () => void }) {
                   />
                 </Suspense>
               )}
+              {page === 'bookmarks' && (
+                <Suspense
+                  fallback={
+                    <div className="page-content" role="status">
+                      正在载入网站收藏…
+                    </div>
+                  }
+                >
+                  <BookmarksView
+                    bookmarks={workspace.bookmarks}
+                    onSave={saveBookmark}
+                    onDelete={(bookmark) =>
+                      update((w) => {
+                        const current = w.bookmarks.find((item) => item.id === bookmark.id)
+                        if (current && JSON.stringify(current) !== JSON.stringify(bookmark))
+                          throw new Error('该网站收藏已变化，请重新核对后删除。')
+                        if (!current) return w
+                        return {
+                          ...w,
+                          bookmarks: w.bookmarks.filter((item) => item.id !== bookmark.id),
+                          activities: [
+                            activity(`删除了网站收藏「${bookmark.title}」`, 'system'),
+                            ...w.activities,
+                          ].slice(0, 100),
+                        }
+                      }, '网站收藏已删除')
+                    }
+                  />
+                </Suspense>
+              )}
               {page === 'calendar' && (
                 <CalendarView
                   workspace={workspace}
@@ -899,6 +954,8 @@ export default function App({ onLock }: { onLock: () => void }) {
             onNewNote={newNote}
             onPlace={(id) => navigate(`places?place=${encodeURIComponent(id)}`)}
             onNewPlace={() => navigate('places?new=1')}
+            onBookmark={(id) => navigate(`bookmarks?bookmark=${encodeURIComponent(id)}`)}
+            onNewBookmark={() => navigate('bookmarks?new=1')}
             onEvent={openEvent}
             onNewEvent={() => {
               navigate('calendar')
